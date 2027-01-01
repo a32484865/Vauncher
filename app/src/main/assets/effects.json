@@ -1,0 +1,23 @@
+{
+  "pageSlide": {
+    "durationMs": 240,
+    "easing": "easeInOutCubic"
+  },
+  "subPush": {
+    "durationMs": 253,
+    "easing": "easeInOutCubic",
+    "parallax": 0.3
+  },
+  "cardSwipe": {
+    "durationMs": 173,
+    "easing": "easeOutCubic"
+  },
+  "appsSwipe": {
+    "durationMs": 173,
+    "easing": "easeOutCubic"
+  },
+  "switchToggle": {
+    "durationMs": 180,
+    "easing": "easeOutCubic"
+  }
+}
