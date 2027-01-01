@@ -3,6 +3,8 @@
 [English](README.md) | **繁體中文**
 
 一款模組化、可換主題的 Android 車機啟動器，內建 CarPlay 支援，專為後裝車機設計。
+---
+Vauncher 由 ValPyen 在 AI 協助下開發（Muse 與 ChatGPT）。設計、產品決策與實機測試由作者完成；程式碼與文件由 AI 工具撰寫。
 
 > **注意：** Vauncher 與 Apple Inc. 無關。CarPlay 是 Apple Inc. 的商標。本專案未經 Apple 認證。詳見[授權](#授權)與[免責聲明](#免責聲明)。
 
