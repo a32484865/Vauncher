@@ -3,6 +3,8 @@
 **English** | [繁體中文](README.zh-TW.md)
 
 A modular, themeable Android car launcher with built-in CarPlay support, designed for aftermarket head units.
+---
+Vauncher was developed by ValPyen with AI assistance (Muse and ChatGPT). Design, product decisions, and on-device testing by the author; code and documentation written with AI tools.
 
 > **Note:** Vauncher is not affiliated with Apple Inc. CarPlay is a trademark of Apple Inc. This project is not Apple-certified. See [License](#license) and [Disclaimer](#disclaimer).
 
