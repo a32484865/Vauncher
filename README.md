@@ -23,11 +23,13 @@ A modular, themeable Android car launcher with built-in CarPlay support, designe
 
 ## Screenshots
 
-<!-- TODO: add screenshots -->
+| Home | CarPlay | CarPlay control |
+|------|---------|-----------------|
+| ![Home](docs/screenshots/home.png) | ![CarPlay](docs/screenshots/carplay.png) | ![CarPlay control](docs/screenshots/carplay-control.png) |
 
-| Home | CarPlay | Apps | Settings |
-|------|---------|------|----------|
-| _coming soon_ | _coming soon_ | _coming soon_ | _coming soon_ |
+| Apps | Settings | About |
+|------|----------|-------|
+| ![Apps](docs/screenshots/apps.png) | ![Settings](docs/screenshots/settings.png) | ![About](docs/screenshots/about.png) |
 
 ## Installation
 
@@ -101,6 +103,10 @@ Thanks to the DiPlay and xcertplay authors. Modifications made for Vauncher are 
 - CarPlay is a trademark of Apple Inc. Vauncher is not affiliated with, endorsed by, or certified by Apple.
 - The CarPlay receiver uses a software-simulated accessory identity derived from publicly available firmware, as in upstream DiPlay. It is not an Apple MFi-certified product, and future iOS updates may stop accepting the identity.
 - Use at your own risk. Do not operate the launcher or CarPlay controls in ways that distract from driving.
+
+## AI disclosure
+
+Vauncher was developed by ValPyen with AI assistance (Muse and ChatGPT). Design, product decisions, and on-device testing by the author; code and documentation written with AI tools.
 
 ## Support / Donations
 
