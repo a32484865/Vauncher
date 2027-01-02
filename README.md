@@ -1,6 +1,7 @@
 # Vauncher
 
 **Android 車機啟動器 · Android launcher for in-car head units**
+
 **This project was developed collaboratively with Muse and ChatGPT, with the developer responsible only for testing.**
 
 [繁體中文](#zh-tw) · [English](#en) · [畫面預覽 / Screenshots](#gallery) · [編譯 / Build](#build)
