@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.*
 import android.view.Surface
 import com.shilapi.xcertplay.airplay.*
+import com.shilapi.xcertplay.network.P2pResetTicket
+import com.shilapi.xcertplay.network.WirelessStartupFailure
 import com.shilapi.xcertplay.media.*
 import com.shilapi.xcertplay.orchestration.*
 import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
@@ -15,7 +17,8 @@ import com.`val`.carlauncher.platform.ProjectionProtocol as Proto
 
 /** Private, bound service. All session mutations including Surface retirement are serialized. */
 class ProjectionService : Service() {
-    private companion object { const val STATE_FAILED = "failed" }
+    private var pendingReset: P2pResetTicket? = null
+    private var resetId = 0L
     private val thread = HandlerThread("ProjectionCore")
     private lateinit var queue: Handler
     private lateinit var inbox: Messenger
@@ -43,15 +46,20 @@ class ProjectionService : Service() {
     }
     override fun onBind(intent: Intent) = inbox.binder
     override fun onDestroy() {
-        queue.post { client=null; stopSession(); replace(null) }
+        queue.post {
+            client = null
+            try { stopSession() } finally { replace(null) }
+        }
         thread.quitSafely()
         super.onDestroy()
     }
     private fun publish(value: String, wifiResult: Int = 0) {
         state=value
+        if (value != Proto.STATE_P2P_CONFIRM) pendingReset = null
         val reply = Message.obtain(null, Proto.MSG_STATE)
         reply.data=Bundle().apply {
             putString(Proto.KEY_STATE, state)
+            if (pendingReset != null) putLong(Proto.KEY_RESET_ID, resetId)
             putInt(Proto.KEY_WIFI_RESULT, wifiResult)
             putString(Proto.KEY_TARGET,P.loadMfiTarget(this@ProjectionService).name)
             putString(Proto.KEY_PHONE,DiPlayPreferences.phoneAddress(this@ProjectionService)?.let { DiPlayPreferences.phoneName(this@ProjectionService) }.orEmpty())
@@ -71,6 +79,10 @@ class ProjectionService : Service() {
     private fun dispatch(msg:Message) {
         val b=msg.data
         if(msg.what==Proto.MSG_REGISTER) {
+            if (client != msg.replyTo && pendingReset != null) {
+                pendingReset = null
+                state = Proto.STATE_P2P_STOPPED
+            }
             client=msg.replyTo
             mode=if(P.loadWirelessEnabled(this)) modes.indexOf(P.loadWirelessHotspotMode(this)).coerceAtLeast(0) else Proto.MODE_USB
             publish(state)
@@ -95,6 +107,15 @@ class ProjectionService : Service() {
             }
             Proto.MSG_CONNECT -> if(controller==null) {
                 mode=b.getInt(Proto.KEY_MODE).coerceIn(0,3).let{if(it==Proto.MODE_EXISTING_WIFI) Proto.MODE_WIFI_DIRECT else it}
+                val consent = b.getLong(Proto.KEY_RESET_ID)
+                val approved = pendingReset
+                pendingReset = null
+                val reset = if (consent == 0L) null else {
+                    if (mode != Proto.MODE_WIFI_DIRECT || consent != resetId ||
+                        approved == null || !approved.valid(SystemClock.elapsedRealtime()))
+                        return publish(Proto.STATE_P2P_STOPPED)
+                    approved
+                }
                 val wifi=mode!=Proto.MODE_USB
                 val kind=modes.getOrElse(mode){P.loadWirelessHotspotMode(this)}
                 if(mode<Proto.MODE_WIFI_DIRECT) {
@@ -122,8 +143,8 @@ class ProjectionService : Service() {
                     return
                 }
                 if(output?.isValid!=true) return publish(Proto.STATE_SURFACE)
-                publish(Proto.STATE_STARTING)
-                startSession(wifi,kind,b.getInt(Proto.KEY_WIDTH),b.getInt(Proto.KEY_HEIGHT))
+                publish(if (reset == null) Proto.STATE_STARTING else Proto.STATE_P2P_RESETTING)
+                startSession(wifi,kind,b.getInt(Proto.KEY_WIDTH),b.getInt(Proto.KEY_HEIGHT),reset)
             }
             Proto.MSG_DISCONNECT -> { stopSession(); publish(Proto.STATE_IDLE) }
             Proto.MSG_TOUCH -> {
@@ -163,12 +184,15 @@ class ProjectionService : Service() {
     }
     private fun stopSession() {
         generation++
+        pendingReset = null
         liveSession=null
         CarPlayBackgroundSession.active=false
         val old=controller
         controller=null
         runCatching { CarPlayMediaKeys.detach(old) }
-        runCatching { old?.close() }
+        runCatching { old?.close() }.onFailure {
+            android.util.Log.w("VPProjection", "Receiver cleanup: " + it.javaClass.simpleName)
+        }
         runCatching { sink?.close() }
         sink=null
         if(old!=null) CarPlayBackgroundSession.clear(old)
@@ -184,7 +208,32 @@ class ProjectionService : Service() {
         if(Build.VERSION.SDK_INT>=29) startForeground(34,notice.build(),android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or (if(mic && Build.VERSION.SDK_INT>=30) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0))
         else startForeground(34,notice.build())
     }
-    private fun startSession(wifi:Boolean,kind:WirelessHotspotMode,w:Int,h:Int) {
+    private fun failureState(error: CarPlayStatus.Failed, retried: Boolean): String {
+        if (error.wifiResetRequired) {
+            val ticket = error.resetTicket
+            if (!retried && mode == Proto.MODE_WIFI_DIRECT && ticket != null &&
+                ticket.valid(SystemClock.elapsedRealtime())) {
+                pendingReset = ticket
+                resetId++
+                return Proto.STATE_P2P_CONFIRM
+            }
+            return Proto.STATE_P2P_STOPPED
+        }
+        return when (error.knownCause) {
+            ConnectionFailureCause.WIFI_DIRECT_UNSUPPORTED -> Proto.STATE_P2P_UNAVAILABLE
+            ConnectionFailureCause.WIFI_DIRECT_CHANNEL_UNAVAILABLE -> Proto.STATE_P2P_CHANNEL
+            ConnectionFailureCause.NO_PAIRED_IPHONE, ConnectionFailureCause.CHOSEN_IPHONE_NOT_PAIRED,
+            ConnectionFailureCause.IPHONE_NOT_CHOSEN -> Proto.STATE_PAIR_REQUIRED
+            else -> when (error.startupFailure) {
+                WirelessStartupFailure.WIFI_DIRECT_BESIDE_HOTSPOT -> Proto.STATE_P2P_BUSY
+                WirelessStartupFailure.FIRST_TCP_TIMEOUT -> Proto.STATE_PHONE_TIMEOUT
+                WirelessStartupFailure.BLUETOOTH_UNUSABLE -> Proto.STATE_BLUETOOTH
+                else -> Proto.STATE_FAILED
+            }
+        }
+    }
+
+    private fun startSession(wifi:Boolean,kind:WirelessHotspotMode,w:Int,h:Int,reset:P2pResetTicket?) {
         val target=P.loadMfiTarget(this)
         val mic=checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==0
         if(runCatching { DiPlayBootstrap.ensure(this,target) }.isFailure) return publish(Proto.STATE_AUTH)
@@ -216,7 +265,6 @@ class ProjectionService : Service() {
         val token=++generation
         fun event(value:String) { queue.post {
             if(token==generation) {
-                if(value==STATE_FAILED) stopSession()
                 if(value==Proto.STATE_VIDEO && liveSession==null) return@post
                 publish(value)
             }
@@ -253,22 +301,35 @@ class ProjectionService : Service() {
                 override fun onHostUiRequested(session:AirPlaySession){queue.post{if(token==generation) runCatching { client?.send(Message.obtain(null,Proto.MSG_HOME)) }}}
             },CarPlayMediaEngine(renderer,mic),{ status ->
                 when(status){
-                    is CarPlayStatus.Failed -> event(STATE_FAILED)
+                    is CarPlayStatus.Failed -> {
+                        queue.post {
+                            if (token != generation) return@post
+                            android.util.Log.w("VPProjection", "Receiver failed: cause=${status.knownCause} startup=${status.startupFailure} reset=${status.wifiResetRequired}")
+                            stopSession()
+                            publish(failureState(status, reset != null))
+                        }
+                        Unit
+                    }
+                    is CarPlayStatus.HotspotReady -> event(Proto.STATE_WAITING)
                     CarPlayStatus.WaitingForMfi -> event(Proto.STATE_MFI)
                     CarPlayStatus.WaitingForPairedIphone,CarPlayStatus.WaitingForIphone -> event(Proto.STATE_WAITING)
                     CarPlayStatus.Pairing -> event(Proto.STATE_PAIRING)
                     else -> Unit
                 }
-            },{P.loadLockdownRecord(this,it)},{P.loadNewestLockdownRecord(this)},{P.saveLockdownRecord(this,it)},{P.clearLockdownRecord(this,it)})
+            },{P.loadLockdownRecord(this,it)},{P.loadNewestLockdownRecord(this)},{P.saveLockdownRecord(this,it)},{P.clearLockdownRecord(this,it)}, approvedReset = reset)
         controller=next
         CarPlayMediaKeys.attach(this,next)
         // Publish for the in-process consumers (media/call keys, wheel keys,
         // vehicle mute) that used to read the session from the host Activity.
         CarPlayBackgroundSession.store(next,renderer,w,h,this,
             CarPlaySessionDisplay(w,h,0,false,false,w,h)) { completion ->
-            queue.post { stopSession(); publish(Proto.STATE_IDLE); completion() }
+            queue.post {
+                try {
+                    if (token == generation) { stopSession(); publish(Proto.STATE_IDLE) }
+                } finally { completion() }
+            }
         }
-        publish(Proto.STATE_WAITING)
+        publish(if (reset == null) Proto.STATE_WAITING else Proto.STATE_P2P_RESETTING)
         next.start()
     }
 }

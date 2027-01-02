@@ -33,6 +33,17 @@ public final class ProjectionProtocol {
     // Bundle keys
     public static final String KEY_WIFI_RESULT = "wifiResult";
     public static final String KEY_CONNECTED = "connected";
+    // Consent references one in-memory group snapshot. It is never a persistent setting.
+    public static final String KEY_RESET_ID = "p2pResetId";
+    public static final String STATE_P2P_CONFIRM = "p2p_confirm";
+    public static final String STATE_P2P_RESETTING = "p2p_resetting";
+    public static final String STATE_P2P_STOPPED = "p2p_stopped";
+    public static final String STATE_P2P_BUSY = "p2p_busy";
+    public static final String STATE_P2P_UNAVAILABLE = "p2p_unavailable";
+    public static final String STATE_P2P_CHANNEL = "p2p_channel";
+    public static final String STATE_PAIR_REQUIRED = "pair_required";
+    public static final String STATE_PHONE_TIMEOUT = "phone_timeout";
+    public static final String STATE_FAILED = "failed";
     public static final String KEY_STATE = "state";
     public static final String KEY_RUNNING = "running";
     public static final String KEY_MODE = "mode";

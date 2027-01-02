@@ -11,7 +11,7 @@ cp -r modules/carplay-api/src/main "$tmp/modules/carplay-api/src/"
 cp -r tests AndroidManifest.xml build.sh "$tmp/"
 (
   cd "$tmp"
-  sed -i -e 's/ValPyen-CarLauncher/ValPyen Platform 0.0.3/g' -e '/category.HOME/d' \
+  sed -i -e 's/ValPyen-CarLauncher/ValPyen Platform 0.0.4/g' -e '/category.HOME/d' \
     -e '/<receiver/,/<\/receiver>/d' -e 's/carlauncher.navigation/carlauncher.platform2.bttest.navigation/' AndroidManifest.xml
   sed -i 's|link -o|link --rename-manifest-package com.val.carlauncher.platform2.bttest -o|' build.sh
   sed -i '/super.onCreate(saved);/a\        getSharedPreferences("launcher", 0).edit().putBoolean("welcome_done", true).apply();' app/src/main/java/com/val/carlauncher/MainActivity.java
@@ -19,8 +19,8 @@ cp -r tests AndroidManifest.xml build.sh "$tmp/"
   export LAUNCHER_KEYSTORE="$tmp/test.jks" LAUNCHER_ALIAS=lab
   export LAUNCHER_KS_PASS="$(openssl rand -hex 24)"
   export LAUNCHER_KEY_PASS="$LAUNCHER_KS_PASS"
-  keytool -genkeypair -keystore "$LAUNCHER_KEYSTORE" -storepass:env LAUNCHER_KS_PASS -keypass:env LAUNCHER_KEY_PASS -alias lab -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=ValPyen Platform 0.0.3"
+  keytool -genkeypair -keystore "$LAUNCHER_KEYSTORE" -storepass:env LAUNCHER_KS_PASS -keypass:env LAUNCHER_KEY_PASS -alias lab -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=ValPyen Platform 0.0.4"
   bash build.sh release
 )
 mkdir -p dist
-cp "$tmp/dist/ValPyen-CarLauncher.apk" dist/ValPyen-Platform-0.0.3-Test.apk
+cp "$tmp/dist/ValPyen-CarLauncher.apk" dist/ValPyen-Platform-0.0.4-Test.apk

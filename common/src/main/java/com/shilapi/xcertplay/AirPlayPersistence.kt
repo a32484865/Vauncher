@@ -550,10 +550,18 @@ object AirPlayPersistence {
             .apply()
     }
 
-    fun loadManualHotspotPassphrase(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_MANUAL_HOTSPOT_PASSPHRASE, "112345678")
-            .orEmpty()
+    @Synchronized
+    fun loadManualHotspotPassphrase(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Keep existing settings, including an explicitly configured open network.
+        prefs.getString(KEY_MANUAL_HOTSPOT_PASSPHRASE, null)?.let { return it }
+        val bytes = ByteArray(9)
+        java.security.SecureRandom().nextBytes(bytes)
+        val password = android.util.Base64.encodeToString(bytes,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+        prefs.edit().putString(KEY_MANUAL_HOTSPOT_PASSPHRASE, password).apply()
+        return password
+    }
 
     fun saveManualHotspotPassphrase(context: Context, passphrase: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()

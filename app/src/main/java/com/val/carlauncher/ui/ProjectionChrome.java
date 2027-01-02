@@ -22,8 +22,10 @@ import com.val.carlauncher.localization.Strings;
  * like the main pages). While projecting, the video fills 0-508, the top bar
  * disappears and only the dock remains; control page and projection
  * cross-fade. Tapping a left-card row pushes the options inside the
- * card only: the card frame, right column, background, top bar and dock stay
- * fixed while the card content slides. The receiver itself is a headless
+ * card only: the right column, background, top bar and dock stay fixed
+ * while the card content slides and the card stretches downward to give
+ * the subpage list room, shrinking back when the subpage pops. The
+ * receiver itself is a headless
  * service; this view only renders state pushed in by the projection page and
  * reports taps through {@link Actions}. No receiver classes are referenced.
  */
@@ -66,6 +68,9 @@ public final class ProjectionChrome extends RenderSurface {
     private final Actions actions;
     private String loadedFolder;
     private String loadingFolder;
+    private int loadedWidth;
+    private int loadingWidth;
+    private int themeGeneration;
 
     // Snapshot pushed by the projection page on every state change.
     public final String[] rowValues = {"", "", ""};
@@ -185,37 +190,87 @@ public final class ProjectionChrome extends RenderSurface {
      * The page object is long-lived, so re-check the selected theme instead
      * of caching it at construction: a theme change in settings applies the
      * next time the projection page draws.
+     *
+     * The bitmaps must be produced at exactly the same design width the
+     * LauncherView uses (its designWidth()). ThemeAssets centre-crops the
+     * background picture for that width, so a different width here means a
+     * differently cropped/stretched linen pattern. During a tab slide the
+     * background comes from the LauncherView underneath and only the
+     * controls slide; the moment the slide settles this view starts
+     * drawing its own background, so any mismatch shows as the pattern
+     * jumping (and the reverse jump when sliding out). At construction
+     * the view has no size yet, so wait for onSizeChanged instead of
+     * loading a placeholder width that would have to be replaced.
      */
     public void loadThemeIfChanged() {
+        if (getWidth() <= 0 || getHeight() <= 0) return;
         String folder = open(host).getString(KEY_THEME, ThemeAssets.DEFAULT);
-        if (folder.equals(loadedFolder) || folder.equals(loadingFolder)) return;
+        final int width = Math.max(1, Math.min(2400, designWidthPx()));
+        if (folder.equals(loadedFolder) && width == loadedWidth) return;
+        if (folder.equals(loadingFolder) && width == loadingWidth) return;
         loadingFolder = folder;
-        final int width = Math.max(1024, designWidthPx());
+        loadingWidth = width;
+        final int generation = ++themeGeneration;
         new Thread(
                 () -> {
+                    ThemeAssets theme;
                     try {
-                        ThemeAssets theme =
-                                new ThemeAssets(host.getApplicationContext(), folder, width);
-                        host.runOnUiThread(
-                                () -> {
-                                    loadingFolder = null;
-                                    if (host.isFinishing() || host.isDestroyed()) return;
-                                    theme.apply();
-                                    linenCache = theme.background;
-                                    topStatusBmp = theme.top;
-                                    dockBmp = theme.dock;
-                                    dockSelectedBmp = theme.selected;
-                                    subBgBmp = theme.sub;
-                                    loadedFolder = folder;
-                                    invalidate();
-                                });
+                        theme = new ThemeAssets(host.getApplicationContext(), folder, width);
                     } catch (Exception e) {
-                        loadingFolder = null;
-                        android.util.Log.w("ProjectionChrome", "Using standard chrome", e);
+                        // Same fallback as ThemeManager, so a broken external
+                        // theme cannot leave this page on a different
+                        // background from the other tabs.
+                        android.util.Log.w("ProjectionChrome", "Using built-in default", e);
+                        try {
+                            theme = new ThemeAssets(
+                                    host.getApplicationContext(),
+                                    ThemeAssets.DEFAULT,
+                                    width,
+                                    true);
+                        } catch (Exception invalid) {
+                            android.util.Log.e("ProjectionChrome", "Theme unavailable", invalid);
+                            host.runOnUiThread(
+                                    () -> {
+                                        if (generation != themeGeneration) return;
+                                        loadingFolder = null;
+                                        loadingWidth = 0;
+                                        // Do not retry the same folder/width on
+                                        // every draw; a theme or size change
+                                        // re-arms the load.
+                                        loadedFolder = folder;
+                                        loadedWidth = width;
+                                    });
+                            return;
+                        }
                     }
+                    ThemeAssets loaded = theme;
+                    host.runOnUiThread(
+                            () -> {
+                                if (generation != themeGeneration) return;
+                                loadingFolder = null;
+                                loadingWidth = 0;
+                                if (host.isFinishing() || host.isDestroyed()) return;
+                                loaded.apply();
+                                linenCache = loaded.background;
+                                topStatusBmp = loaded.top;
+                                dockBmp = loaded.dock;
+                                dockSelectedBmp = loaded.selected;
+                                subBgBmp = loaded.sub;
+                                loadedFolder = folder;
+                                loadedWidth = width;
+                                invalidate();
+                            });
                 },
                 "ProjectionTheme")
                 .start();
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        // First layout (or a resolution change): now the real design
+        // width is known, load the theme bitmaps at that width.
+        if (w > 0 && h > 0) loadThemeIfChanged();
     }
 
     private int designWidthPx() {
@@ -228,10 +283,36 @@ public final class ProjectionChrome extends RenderSurface {
         return Math.max(24f, Math.min(48f, DW() * 0.047f));
     }
 
+    // Left card bottom at the root rows, and stretched while a subpage is
+    // open (aligned with the connect button's bottom on the right).
+    private static final float LEFT_CARD_BOTTOM = 364f;
+    private static final float LEFT_CARD_SUB_BOTTOM = 448f;
+
     RectF leftCard() {
         float m = margin();
         float rightW = rightCard().width();
-        return new RectF(m, 112, DW() - m - 24 - rightW, 364);
+        float bottom = LEFT_CARD_BOTTOM
+                + (LEFT_CARD_SUB_BOTTOM - LEFT_CARD_BOTTOM) * subExtension();
+        return new RectF(m, 112, DW() - m - 24 - rightW, bottom);
+    }
+
+    /**
+     * How far the left card is stretched for a subpage: 0 at the root
+     * rows, 1 fully extended. Follows the same push/pop timing and easing
+     * as the content slide, so the card grows downward as the subpage
+     * slides in and shrinks back as it pops. Moving between subpages
+     * (auth list <-> auth form) stays fully extended. Pure geometry: it
+     * must not settle the animation like animProgress() does, because
+     * hit-testing and field layout also read leftCard().
+     */
+    private float subExtension() {
+        if (animDir == 0) return sub == SUB_NONE ? 0f : 1f;
+        boolean fromRoot = animFrom == SUB_NONE;
+        boolean toRoot = animTo == SUB_NONE;
+        if (!fromRoot && !toRoot) return 1f;
+        float t = (SystemClock.uptimeMillis() - animStart) / (float) Effects.subPushMs;
+        float eased = Effects.ease(1, t);
+        return toRoot ? 1f - eased : eased;
     }
 
     RectF rightCard() {
@@ -419,6 +500,15 @@ public final class ProjectionChrome extends RenderSurface {
 
     /** Hotspot name/password under the left card, manual-hotspot mode only. */
     private void drawWifiInfo(Canvas c) {
+        // The stretched subpage card covers this spot, so fade the
+        // credentials out as it extends and back in as it shrinks.
+        float extension = subExtension();
+        if (extension >= 1f) return;
+        int layer = -1;
+        if (extension > 0f) {
+            layer = c.saveLayerAlpha(0, LEFT_CARD_BOTTOM, DW(), LEFT_CARD_SUB_BOTTOM,
+                    Math.round(255 * (1f - extension)));
+        }
         RectF card = leftCard();
         float x = card.left + 8;
         text(c, "Wi-Fi 名稱", x, 402, 24, false, Color.WHITE, Paint.Align.LEFT, true);
@@ -427,6 +517,7 @@ public final class ProjectionChrome extends RenderSurface {
         rawText(c, wifiName, x + w + 20, 402, 24, true, Color.WHITE, Paint.Align.LEFT, true);
         text(c, "預設密碼", x, 438, 24, false, Color.WHITE, Paint.Align.LEFT, true);
         rawText(c, wifiPass, x + w + 20, 438, 24, true, Color.WHITE, Paint.Align.LEFT, true);
+        if (layer >= 0) c.restoreToCount(layer);
     }
 
     private void cardBase(Canvas c, RectF card) {

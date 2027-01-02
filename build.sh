@@ -39,7 +39,7 @@ release)
   args=()
   if [[ -n ${LAUNCHER_KS_PASS:-} ]]; then args+=(--ks-pass env:LAUNCHER_KS_PASS); fi
   if [[ -n ${LAUNCHER_KEY_PASS:-} ]]; then args+=(--key-pass env:LAUNCHER_KEY_PASS); fi
-  "$BT/apksigner" sign --ks "$LAUNCHER_KEYSTORE" --ks-key-alias "${LAUNCHER_ALIAS:-ts18}" "${args[@]}" --out "$b/signed.apk" "$b/aligned.apk"
+  "$BT/apksigner" sign --ks "$LAUNCHER_KEYSTORE" --ks-key-alias "${LAUNCHER_ALIAS:?Set your signing key alias}" "${args[@]}" --out "$b/signed.apk" "$b/aligned.apk"
   "$BT/apksigner" verify --verbose "$b/signed.apk"
   cp "$b/signed.apk" "$out/ValPyen-CarLauncher.apk";;
 *) echo "Usage: bash build.sh [unsigned|release]" >&2; exit 2;;

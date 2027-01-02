@@ -234,7 +234,14 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
     void show(boolean connect, int fromTab) {
         final int token = ++slideGeneration;
         chrome.endTabSlide();
-        video.setTranslationX(0);
+        // Park the video at its slide-in start position before the page
+        // becomes visible, so a retained last frame cannot flash on screen
+        // for one frame before slideVideo's first update runs.
+        if (fromTab >= 0 && fromTab != 1 && page.getWidth() > 0) {
+            video.setTranslationX((fromTab < 1 ? 1 : -1) * page.getWidth());
+        } else {
+            video.setTranslationX(0);
+        }
         auto = connect;
         // Theme/language may have changed while the page was hidden; the
         // chrome re-reads them instead of caching at construction.
@@ -245,6 +252,17 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
         ensureBtReceiver(); // ACL connect/disconnect updates the row value
         refreshBluetooth();
         slidingOut = false;
+        if (!visible()) {
+            // The TextureView keeps the last decoded CarPlay frame in its
+            // buffer after disconnect; nothing clears it. At rest the opaque
+            // control page covers it, but during a tab slide the chrome only
+            // draws the controls (transparent elsewhere, so the neighbouring
+            // page shows through), which would expose that stale frame
+            // sliding in behind the controls. Only a live projection may be
+            // visible; refresh() restores alpha when projecting resumes.
+            // Alpha (not visibility) keeps the SurfaceTexture alive.
+            video.setAlpha(ProjectionProtocol.STATE_VIDEO.equals(state) ? 1f : 0f);
+        }
         page.setVisibility(View.VISIBLE);
         callbacks.onNavigationBlocked(true);
         page.bringToFront();
@@ -269,24 +287,33 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
         if (!bound) bind(); else autoStart();
     }
 
-    /** Keep the TextureView moving with the sliding page content. */
+    /**
+     * Keep the TextureView moving with the sliding page content. Runs on
+     * animation frames (the same clock LauncherView and ProjectionChrome
+     * draw with) instead of a 16 ms Handler loop, so the video cannot lag
+     * or lead the page underneath by a frame. When sliding out, the video
+     * is left parked off-screen: resetting it to 0 while the page is still
+     * visible lets the compositor present the retained last CarPlay frame
+     * full-screen for one frame. hide() resets it after the page is gone.
+     */
     private void slideVideo(int dir, boolean entering, long start) {
         final int token = slideGeneration;
-        main.post(new Runnable() {
+        Runnable frame = new Runnable() {
             @Override public void run() {
-                if (token != slideGeneration) return;
+                if (token != slideGeneration || !visible()) return;
                 float t = (SystemClock.uptimeMillis() - start)
                         / (float) ProjectionChrome.slideMs();
-                if (t >= 1f || !visible()) {
-                    video.setTranslationX(0);
+                float w = page.getWidth();
+                if (t >= 1f) {
+                    video.setTranslationX(entering ? 0 : -dir * w);
                     return;
                 }
                 float eased = ProjectionChrome.pageEase(t);
-                float w = page.getWidth();
                 video.setTranslationX(entering ? dir * (1f - eased) * w : -dir * eased * w);
-                main.postDelayed(this, 16);
+                video.postOnAnimation(this);
             }
-        });
+        };
+        frame.run();
     }
 
     private void tabTapped(int tab) {
@@ -302,8 +329,16 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
         if (!visible() || slidingOut || chrome.tabSliding()) return;
         final int token = ++slideGeneration;
         cancelUsb();
+        dismissReset();
         slidingOut = true;
         hideFields();
+        // Leaving from the control page (disconnected, or menu open over a
+        // live stream): the sliding chrome is transparent outside the
+        // controls, so a retained last frame would show through behind
+        // them for the whole slide. Hide the video for the slide; only a
+        // full-screen projection slides its picture out. Alpha keeps the
+        // SurfaceTexture (and a live stream) alive underneath.
+        if (!projecting()) video.setAlpha(0f);
         chrome.setProjecting(projecting(), false);
         long start = SystemClock.uptimeMillis();
         int dir = tab > 1 ? 1 : -1;
@@ -312,8 +347,10 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
         slideVideo(dir, false, start);
         main.postDelayed(() -> {
             if (token != slideGeneration) return;
-            chrome.endTabSlide();
-            video.setTranslationX(0);
+            // Hide first, with the video still parked off-screen. Resetting
+            // the translation or ending the chrome slide before hide() can
+            // present one full-screen frame of the last CarPlay image (or
+            // the control page) over the settled target page.
             slidingOut = false;
             hide();
             callbacks.onSlideCleared();
@@ -338,9 +375,9 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
     }
 
     void hide() {
+        dismissReset();
         ++slideGeneration;
         chrome.endTabSlide();
-        video.setTranslationX(0);
         cancelUsb();
         if (STATE_USB_PERMISSION.equals(state)) status(ProjectionProtocol.STATE_IDLE);
         auto = false;
@@ -354,6 +391,13 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
         requested = false;
         stopBluetooth();
         page.setVisibility(View.GONE);
+        // Reset the slide offset only after the page is gone, and on a
+        // later frame, so the retained last frame is never presented at
+        // translation 0. If the page is shown again first, show() owns
+        // the offset and this must not clobber it.
+        page.post(() -> {
+            if (!visible()) video.setTranslationX(0);
+        });
         callbacks.onNavigationBlocked(connected);
     }
 
@@ -416,7 +460,12 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
             target = b.getString(ProjectionProtocol.KEY_TARGET, "LOCAL");
             ssid = b.getString(ProjectionProtocol.KEY_SSID, "");
             wifiPass = b.getString(ProjectionProtocol.KEY_PASSWORD, "");
-            status(b.getString(ProjectionProtocol.KEY_STATE, ProjectionProtocol.STATE_ERROR)); autoStart();
+            status(b.getString(ProjectionProtocol.KEY_STATE, ProjectionProtocol.STATE_ERROR));
+            if (ProjectionProtocol.STATE_P2P_CONFIRM.equals(state)) {
+                auto = false;
+                requested = false;
+                promptReset(b.getLong(ProjectionProtocol.KEY_RESET_ID));
+            } else autoStart();
         } else if (visible()) {
             if (m.what == ProjectionProtocol.MSG_REQUEST_PERMISSIONS)
                 host.requestPermissions(b.getStringArray(ProjectionProtocol.KEY_PERMISSIONS),
@@ -440,7 +489,35 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
         else status(ProjectionProtocol.STATE_PERMISSION);
     }
 
-    private void status(String value) { state = value; refresh(); }
+    private AlertDialog resetDialog;
+    private void dismissReset() {
+        AlertDialog old = resetDialog;
+        resetDialog = null;
+        if (old != null) old.dismiss();
+    }
+
+    private void promptReset(long id) {
+        dismissReset();
+        if (id == 0 || !visible() || slidingOut || closed || running || chrome.editing()
+                || mode != ProjectionProtocol.MODE_WIFI_DIRECT || host.isFinishing() || host.isDestroyed()) return;
+        resetDialog = new AlertDialog.Builder(host)
+                .setTitle(t("重設 Wi-Fi Direct？", "重置 Wi-Fi Direct？"))
+                .setMessage(t("無法確認現有群組是否屬於 CarPlay。重設會中斷該群組的連線，並重試 CarPlay 一次。",
+                        "无法确认现有群组是否属于 CarPlay。重置会中断该群组的连接，并重试 CarPlay 一次。"))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(t("重設並重試", "重置并重试"), (dialog, which) -> {
+                    if (resetDialog == dialog && mode == ProjectionProtocol.MODE_WIFI_DIRECT
+                            && ProjectionProtocol.STATE_P2P_CONFIRM.equals(state)) connect(true, id);
+                })
+                .setOnDismissListener(dialog -> { if (resetDialog == dialog) resetDialog = null; })
+                .show();
+    }
+
+    private void status(String value) {
+        if (!ProjectionProtocol.STATE_P2P_CONFIRM.equals(value)) dismissReset();
+        state = value;
+        refresh();
+    }
 
     private String modeName() {
         switch (mode) {
@@ -471,11 +548,16 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
         }
         chrome.video = video;
         chrome.menu = menu;
+        // A live projection is the only state that may show the video.
+        // Deliberately not hidden here when projection ends: the control
+        // page cross-fades in over the last frame, and show()/exitTo()
+        // hide it before any tab slide could expose it again.
+        if (projecting()) this.video.setAlpha(1f);
         chrome.setProjecting(projecting(), visible() && !chrome.tabSliding());
         chrome.running = running;
         chrome.ready = ready;
         chrome.rowsEnabled = ready && !running
-                && !ProjectionProtocol.STATE_STARTING.equals(state);
+                && !ProjectionProtocol.STATE_P2P_RESETTING.equals(state) && !ProjectionProtocol.STATE_STARTING.equals(state);
         chrome.mode = modeIndex();
         chrome.authIndex = Math.max(0, java.util.Arrays.asList(TARGETS).indexOf(target));
         chrome.rowValues[0] = modeName();
@@ -487,6 +569,8 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
         chrome.summaryText = modeName();
         chrome.statusKind = video ? 1
                 : (ProjectionProtocol.STATE_ERROR.equals(state)
+                        || ProjectionProtocol.STATE_FAILED.equals(state)
+                        || ProjectionProtocol.STATE_P2P_STOPPED.equals(state)
                         || ProjectionProtocol.STATE_AUTH.equals(state)
                         || STATE_USB_DENIED.equals(state)) ? 2 : 0;
         chrome.invalidate();
@@ -558,7 +642,10 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
         return false;
     }
 
-    private void connect(boolean asked) {
+    private void connect(boolean asked) { connect(asked, 0L); }
+
+    private void connect(boolean asked, long resetId) {
+        if (ProjectionProtocol.STATE_P2P_RESETTING.equals(state)) return;
         if (closed || running || !visible() || slidingOut || chrome.editing() || usbAction != null) return;
         if (!ready || service == null) {
             if (bound) host.unbindService(this);
@@ -575,11 +662,12 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
         Bundle b = new Bundle();
         b.putInt(ProjectionProtocol.KEY_MODE, mode);
         b.putBoolean(ProjectionProtocol.KEY_ASKED, asked);
+        if (resetId != 0) b.putLong(ProjectionProtocol.KEY_RESET_ID, resetId);
         // Video view fills 0-508 design units (full screen above the dock),
         // so these are the projection dimensions the service should use.
         b.putInt(ProjectionProtocol.KEY_WIDTH, video.getWidth() & ~1);
         b.putInt(ProjectionProtocol.KEY_HEIGHT, video.getHeight() & ~1);
-        status(ProjectionProtocol.STATE_STARTING);
+        status(resetId == 0 ? ProjectionProtocol.STATE_STARTING : ProjectionProtocol.STATE_P2P_RESETTING);
         send(ProjectionProtocol.MSG_CONNECT, b);
     }
 
@@ -850,6 +938,16 @@ final class ProjectionPage implements ServiceConnection, TextureView.SurfaceText
 
     private String description() {
         switch (state) {
+            case ProjectionProtocol.STATE_P2P_CONFIRM: return t("已有 Wi-Fi Direct 群組，點選連線重新檢查", "已有 Wi-Fi Direct 群组，点击连接重新检查");
+            case ProjectionProtocol.STATE_P2P_RESETTING: return t("正在重設 Wi-Fi Direct 並重試", "正在重置 Wi-Fi Direct 并重试");
+            case ProjectionProtocol.STATE_P2P_STOPPED: return t("重設未完成，請關閉再開啟 Wi-Fi 後重試", "重置未完成，请关闭再开启 Wi-Fi 后重试");
+            case ProjectionProtocol.STATE_P2P_BUSY: return t("請先關閉個人熱點再重試", "请先关闭个人热点再重试");
+            case ProjectionProtocol.STATE_P2P_UNAVAILABLE: return t("裝置不支援 Wi-Fi Direct", "设备不支持 Wi-Fi Direct");
+            case ProjectionProtocol.STATE_P2P_CHANNEL: return t("Wi-Fi Direct 頻道無法使用，請重試", "Wi-Fi Direct 频道无法使用，请重试");
+            case ProjectionProtocol.STATE_PAIR_REQUIRED: return t("請先確認 iPhone 藍牙配對", "请先确认 iPhone 蓝牙配对");
+            case ProjectionProtocol.STATE_PHONE_TIMEOUT: return t("等待 iPhone 連線逾時", "等待 iPhone 连接超时");
+            case ProjectionProtocol.STATE_ERROR: return t("投影服務未回應，請重試", "投影服务未响应，请重试");
+            case ProjectionProtocol.STATE_FAILED: return t("CarPlay 連線失敗，請重試", "CarPlay 连接失败，请重试");
             case ProjectionProtocol.STATE_IDLE: return t("選擇連線方式後，點選連線", "选择连接方式后，点击连接");
             case ProjectionProtocol.STATE_BLUETOOTH: return t("無法使用系統藍牙", "无法使用系统蓝牙");
             case ProjectionProtocol.STATE_LOADING: return t("正在載入接收器", "正在加载接收器");

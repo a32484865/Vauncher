@@ -42,6 +42,7 @@ class WifiP2pGroupManager(
     context: Context,
     private val diagnostic: (String) -> Unit = {},
     private val preferredChannel: Int = WifiP2pChannels.AUTO,
+    private val approvedReset: P2pResetTicket? = null,
 ) : WirelessHotspotManager {
     init {
         require(WifiP2pChannels.isValid(preferredChannel)) { "Unsupported Wi-Fi Direct channel: $preferredChannel" }
@@ -165,22 +166,39 @@ class WifiP2pGroupManager(
 
             if (!legacyChannels) logP2pState(attempt, p2pChannel)
             // Preferences disappear on reinstall, but the scoped namespace survives.
-            val existing = requestGroupInfo(attempt, p2pChannel, REQUEST_POLL_NANOS, requireResponse = true)
+            var observed = requestGroupInfo(attempt, p2pChannel, REQUEST_POLL_NANOS, requireResponse = true)
+            // A previous session may still be releasing its interface. Recheck once before prompting.
+            if (observed != null && approvedReset == null && !canReclaim(observed)) {
+                synchronized(stateLock) {
+                    ensureStartActiveLocked(attempt)
+                    waitNanos(TimeUnit.MILLISECONDS.toNanos(350))
+                }
+                ensureStartActive(attempt)
+                observed = requestGroupInfo(attempt, p2pChannel, REQUEST_POLL_NANOS, requireResponse = true)
+            }
+            val existing = observed
             diagnostic("Wi-Fi P2P existingGroup=${existing != null}")
             if (existing != null) {
-                if (!P2pOwnership.canReclaim(existing.isGroupOwner, existing.networkName,
-                        ownership.getString("owned_ssid", null), ssidPrefix)) {
-                    throw P2pResetRequiredException()
+                val approval = approvedReset
+                if (approval == null && !canReclaim(existing)) {
+                    throw P2pResetRequiredException(snapshot(existing))
                 }
-                diagnostic("Wi-Fi P2P reclaiming retained owned group")
                 val reclaimStarted = System.nanoTime()
-                removeGroupBlocking(p2pChannel, existing.networkName)
+                // Re-read immediately before removal. No delayed callback may initiate a reset.
+                val current = requestGroupInfo(attempt, p2pChannel, REQUEST_POLL_NANOS, requireResponse = true)
+                if (current != null) {
+                    val expected = approval ?: snapshot(existing)
+                    if (!expected.consume(snapshot(current), android.os.SystemClock.elapsedRealtime()))
+                        throw P2pResetRequiredException()
+                    diagnostic("Wi-Fi P2P reclaiming group confirmed=${approval != null}")
+                    removeForStart(attempt, p2pChannel)
+                }
                 val removalDeadline = minOf(deadlineNanos, deadlineAfter(REMOVE_GROUP_TIMEOUT_MILLIS))
                 // The framework can hold group info back until the old interface is down: about
                 // 0.6 s on a Galaxy Note20 (Android 13), longer than one poll. Wait up to the
                 // removal deadline for each answer instead of calling the wait a failure.
                 while (requestGroupInfo(attempt, p2pChannel, remainingNanos(removalDeadline), requireResponse = true) != null) {
-                    if (remainingNanos(removalDeadline) == 0L) throw IOException("Wi-Fi Direct reset did not finish")
+                    if (remainingNanos(removalDeadline) == 0L) throw P2pResetRequiredException(message = "Wi-Fi Direct reset did not finish")
                     synchronized(stateLock) { waitNanos(TimeUnit.MILLISECONDS.toNanos(100)) }
                 }
                 diagnostic("Wi-Fi P2P retained group removed afterMs=${(System.nanoTime() - reclaimStarted) / NANOS_PER_MILLISECOND}")
@@ -862,6 +880,33 @@ class WifiP2pGroupManager(
             failedChannel?.closeCompat()
         }
         failedThread?.quitSafely()
+    }
+
+    private fun canReclaim(group: WifiP2pGroup) = P2pOwnership.canReclaim(
+        group.isGroupOwner, group.networkName, ownership.getString("owned_ssid", null), ssidPrefix)
+
+    private fun snapshot(group: WifiP2pGroup) = P2pResetTicket(
+        group.networkName, group.isGroupOwner, group.owner?.deviceAddress,
+        legacyGroupInterface(group), android.os.SystemClock.elapsedRealtime())
+
+    // Runs on the existing startup worker, never on the UI or P2P callback thread.
+    private fun removeForStart(attempt: StartAttempt, channel: WifiP2pManager.Channel) {
+        val reply = CountDownLatch(1)
+        val rejected = AtomicReference<Int?>()
+        synchronized(stateLock) {
+            ensureStartActiveLocked(attempt)
+            p2pManager.removeGroup(channel, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() = reply.countDown()
+                override fun onFailure(reason: Int) {
+                    rejected.set(reason)
+                    reply.countDown()
+                }
+            })
+        }
+        if (!await(reply, TimeUnit.MILLISECONDS.toNanos(REMOVE_GROUP_TIMEOUT_MILLIS)))
+            throw P2pResetRequiredException(message = "Wi-Fi P2P removeGroup callback timeout")
+        ensureStartActive(attempt)
+        rejected.get()?.let { throw P2pResetRequiredException(message = "Wi-Fi P2P removeGroup rejected: ${failureReason(it)}") }
     }
 
     private fun removeGroupBlocking(channel: WifiP2pManager.Channel, expectedName: String? = observedCreatedName ?: requestedName) {

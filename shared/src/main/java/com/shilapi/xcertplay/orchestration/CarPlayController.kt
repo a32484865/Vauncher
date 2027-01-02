@@ -57,6 +57,8 @@ import com.shilapi.xcertplay.network.HotspotAddressPolicy
 import com.shilapi.xcertplay.network.HotspotAddressRecovery
 import com.shilapi.xcertplay.network.ProvenAddressFamily
 import com.shilapi.xcertplay.network.WifiP2pGroupManager
+import com.shilapi.xcertplay.network.P2pResetTicket
+import com.shilapi.xcertplay.network.P2pResetRequiredException
 import com.shilapi.xcertplay.network.WifiScanPause
 import com.shilapi.xcertplay.network.WirelessHotspotInfo
 import com.shilapi.xcertplay.network.WirelessHotspotBackend
@@ -151,7 +153,8 @@ sealed class CarPlayStatus {
     data object RunningControl : CarPlayStatus()
     data object ControlEnded : CarPlayStatus()
     data class Failed(val message: String, val wifiResetRequired: Boolean = false,
-        val startupFailure: WirelessStartupFailure? = null, val knownCause: ConnectionFailureCause? = null) : CarPlayStatus()
+        val startupFailure: WirelessStartupFailure? = null, val knownCause: ConnectionFailureCause? = null,
+        val resetTicket: P2pResetTicket? = null) : CarPlayStatus()
 }
 
 internal fun isWirelessHandoffInProgress(
@@ -204,7 +207,9 @@ class CarPlayController(
     private val clearPairRecord: (devicePublicKeyPem: ByteArray) -> Unit = {},
     private val locationProvider: Iap2LocationProvider? = null,
     private val vehicleStatusProvider: com.shilapi.xcertplay.transport.VehicleStatusProvider? = null,
+    approvedReset: P2pResetTicket? = null,
 ) : Closeable {
+    private val resetOnce = java.util.concurrent.atomic.AtomicReference(approvedReset)
     /** Wired restarts must not claim the iPhone while this controller still owns USB work. */
     val isWiredTransport: Boolean get() = config.transport == CarPlayTransport.WIRED
 
@@ -902,12 +907,12 @@ class CarPlayController(
             wirelessGeneration.incrementAndGet()
             dashboardMapOutputVisible = false
         }
-        // A wired setup step can fail after disconnect. Still run the remaining cleanup.
+        // A setup step can fail after disconnect. Still run the remaining cleanup.
         fun closeSetupStep(name: String, close: () -> Unit) {
             try {
                 close()
             } catch (error: Throwable) {
-                if (!isWiredTransport) throw error
+                if (error is VirtualMachineError || error is ThreadDeath) throw error
                 debugLog("$name teardown failed", error)
                 connectionDiagnostic("teardown resource=$name completed=false")
             }
@@ -3019,7 +3024,8 @@ class CarPlayController(
                 }
                 // #1256: only a missing manager blocks here; the framework's P2P_UNSUPPORTED is named later.
                 if (com.shilapi.xcertplay.network.WifiDirectSupport.available(appContext)) {
-                    WifiP2pGroupManager(appContext, ::debugLog, preferredChannel = config.wifiP2pPreferredChannel)
+                    WifiP2pGroupManager(appContext, ::debugLog, preferredChannel = config.wifiP2pPreferredChannel,
+                        approvedReset = resetOnce.getAndSet(null))
                 } else {
                     throw com.shilapi.xcertplay.network.WifiDirectSupport.unsupported()
                 }
@@ -3686,7 +3692,7 @@ class CarPlayController(
                 causes.filterIsInstance<WirelessStartupException>().firstOrNull()?.reason,
                 causes.firstNotNullOfOrNull {
                     (it as? ConnectionFailureException)?.reason ?: (it as? WirelessStartupException)?.knownCause
-                }),
+                }, causes.filterIsInstance<P2pResetRequiredException>().firstOrNull()?.ticket),
                 if (wireless) wirelessGeneration.get() else null)
         }
     }

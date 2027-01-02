@@ -14,3 +14,8 @@ if [[ -d app/src/main/java/com/val/carlauncher/platform/ts18 && ${INCLUDE_TS18:-
     "${compiler[@]}" -encoding UTF-8 -cp "$b" -d "$b" app/src/main/java/com/val/carlauncher/platform/ts18/{SourceGate,Ts18Source}.java tests/ts18/SourceTest.java
     java -cp "$b" com.val.carlauncher.platform.ts18.SourceTest
 fi
+ticket=shared/src/main/java/com/shilapi/xcertplay/network/P2pResetTicket.java
+if [[ -f "$ticket" && ${INCLUDE_DIPLAY:-1} != 0 ]]; then
+    "${compiler[@]}" -encoding UTF-8 -d "$b" "$ticket" tests/p2p/P2pConsentChecks.java
+    java -cp "$b" com.shilapi.xcertplay.network.P2pConsentChecks
+fi

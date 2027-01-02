@@ -17,4 +17,7 @@ internal object P2pOwnership {
                 ssid.removePrefix(prefix).matches(Regex("[A-Za-z0-9]{4}"))))
 }
 
-class P2pResetRequiredException : IOException("An existing Wi-Fi Direct connection needs a reset")
+class P2pResetRequiredException(
+    val ticket: P2pResetTicket? = null,
+    message: String = "An existing Wi-Fi Direct connection needs a reset",
+) : IOException(message)

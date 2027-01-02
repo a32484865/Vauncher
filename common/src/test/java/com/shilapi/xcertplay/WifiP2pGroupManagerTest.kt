@@ -311,6 +311,33 @@ class WifiP2pGroupManagerTest {
         }
     }
 
+    private fun askForReset(): P2pResetTicket {
+        radio.group = radio.makeGroup(null)
+        return WifiP2pGroupManager(context).use { manager ->
+            (failure { manager.start(3000) } as P2pResetRequiredException).ticket!!
+        }
+    }
+
+    @Test fun approvalAllowsOneMatchingRemovalBeforeCreation() {
+        val ticket = askForReset()
+        assertEquals(0, radio.removals)
+        WifiP2pGroupManager(context, approvedReset = ticket).use { manager ->
+            background { manager.start(5000) }
+            assertEquals(1, radio.removals)
+            assertEquals(1, radio.requests.size)
+        }
+    }
+
+    @Test fun replacementAfterPromptIsLeftAlone() {
+        val ticket = askForReset()
+        radio.group = radio.makeGroup(null).also { shadowOf(it).setNetworkName("DIRECT-other") }
+        WifiP2pGroupManager(context, approvedReset = ticket).use { manager ->
+            assertTrue(failure { manager.start(3000) } is P2pResetRequiredException)
+        }
+        assertEquals(0, radio.removals)
+        assertTrue(radio.requests.isEmpty())
+    }
+
     @Test fun unknownExistingGroupIsNeverRemovedOrReplaced() {
         radio.group = radio.makeGroup(null)
         WifiP2pGroupManager(context).use { manager ->

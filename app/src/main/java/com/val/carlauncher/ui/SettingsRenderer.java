@@ -18,12 +18,25 @@ final class SettingsRenderer {
     private final ScreenData host;
     private final Paint p;
     private String standard;
+    private final String appVersion;
 
     SettingsRenderer(RenderSurface view) {
         v = view;
         host = v.host;
         refreshStandard();
         p = v.p;
+        appVersion = readAppVersion(view.getContext());
+    }
+
+    private static String readAppVersion(android.content.Context context) {
+        try {
+            String name = context.getPackageManager()
+                    .getPackageInfo(context.getPackageName(), 0).versionName;
+            if (name != null && !name.isEmpty())
+                return name.startsWith("v") ? name : "v" + name;
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     void refreshStandard() { standard = host.runtimeStandard(); }
@@ -248,7 +261,7 @@ final class SettingsRenderer {
 
     void drawAboutPage(Canvas c, boolean registerHits) {
         aboutRows[0].value = LAUNCHER_NAME;
-        aboutRows[1].value = LAUNCHER_VERSION;
+        aboutRows[1].value = appVersion;
         aboutRows[2].value = standard;
         aboutRows[3].value = LAUNCHER_DATE;
         aboutRows[4].value = android.os.Build.VERSION.RELEASE + " (API " + android.os.Build.VERSION.SDK_INT + ")";
