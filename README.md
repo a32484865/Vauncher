@@ -4,6 +4,8 @@
 
 **This project was developed collaboratively with Muse and ChatGPT, with the developer responsible only for testing.**
 
+**這份專案透過muse與ChatGPT共同協力完成，開發者僅負責測試**
+
 [繁體中文](#zh-tw) · [English](#en) · [畫面預覽 / Screenshots](#gallery) · [編譯 / Build](#build)
 
 **v0.0.5** · Android 8.0+ · TS18 · CarPlay
